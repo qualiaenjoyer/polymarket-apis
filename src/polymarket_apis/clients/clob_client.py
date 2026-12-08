@@ -472,7 +472,9 @@ class PolymarketReadOnlyClobClient:
         params = {"token_id": token_id}
         response = self.client.get(self._build_url(GET_SPREAD), params=params)
         response.raise_for_status()
-        return Spread(token_id=token_id, value=float(response.json()["mid"]))
+        payload = response.json()
+        raw_val = payload["spread"] if "spread" in payload else payload["mid"]
+        return Spread(token_id=token_id, value=float(raw_val))
 
     def get_spreads(self, token_ids: list[str]) -> dict[str, float]:
         """Get the spreads for a set of tokens."""
@@ -1301,15 +1303,23 @@ class PolymarketClobClient(PolymarketReadOnlyClobClient):
         self,
         order_args: MarketOrderArgs,
         options: PartialCreateOrderOptions | None = None,
-        order_type: OrderType = OrderType.FOK,
+        order_type: OrderType | None = None,
         defer_exec: Optional[bool] = False,
     ) -> OrderPostResponse | None:
         """Utility function to create and publish a market order."""
-        requested_amount = order_args.amount
-        order = self.create_market_order(order_args, options)
+        effective_order_type = (
+            order_type if order_type is not None else order_args.order_type
+        )
+        effective_args = (
+            order_args
+            if order_args.order_type == effective_order_type
+            else order_args.model_copy(update={"order_type": effective_order_type})
+        )
+        requested_amount = effective_args.amount
+        order = self.create_market_order(effective_args, options)
         return self.post_order(
             order=order,
-            order_type=order_type,
+            order_type=effective_order_type,
             post_only=False,
             defer_exec=defer_exec,
             _log_context={

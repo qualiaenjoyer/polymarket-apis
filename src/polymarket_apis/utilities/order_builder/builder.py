@@ -227,9 +227,7 @@ class OrderBuilder:
 
     def calculate_buy_market_price(
         self,
-        asks: list[
-            OrderSummary
-        ],  # expected to be sorted from worst to best price (high to low)
+        asks: list[OrderSummary],
         amount_to_match: float,  # in usdc
         order_type: OrderType,
     ) -> float:
@@ -237,8 +235,9 @@ class OrderBuilder:
             msg = "No ask orders available"
             raise LiquidityError(msg)
 
+        sorted_asks = sorted(asks, key=lambda p: float(p.price))
         amount = 0.0
-        for p in reversed(asks):
+        for p in sorted_asks:
             amount += float(p.size) * float(p.price)
             if amount >= amount_to_match:
                 return float(p.price)
@@ -247,13 +246,11 @@ class OrderBuilder:
             msg = "no match"
             raise ValueError(msg)
 
-        return float(asks[0].price)
+        return float(sorted_asks[-1].price)
 
     def calculate_sell_market_price(
         self,
-        bids: list[
-            OrderSummary
-        ],  # expected to be sorted from worst to best price (low to high)
+        bids: list[OrderSummary],
         amount_to_match: float,  # in shares
         order_type: OrderType,
     ) -> float:
@@ -261,8 +258,9 @@ class OrderBuilder:
             msg = "No bid orders available"
             raise LiquidityError(msg)
 
+        sorted_bids = sorted(bids, key=lambda p: float(p.price), reverse=True)
         amount = 0.0
-        for p in reversed(bids):
+        for p in sorted_bids:
             amount += float(p.size)
             if amount >= amount_to_match:
                 return float(p.price)
@@ -271,4 +269,4 @@ class OrderBuilder:
             msg = "no match"
             raise ValueError(msg)
 
-        return float(bids[0].price)
+        return float(sorted_bids[-1].price)
