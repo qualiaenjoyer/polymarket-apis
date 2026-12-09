@@ -99,9 +99,21 @@ def validate_keccak_or_padded(v: Any) -> HexStr:
     raise ValueError(msg)
 
 
+# Combo markets use a 31-byte condition id: 0x followed by 62 hex characters
+COMBO_CONDITION_ID_REGEX = re.compile(r"^0x[a-fA-F0-9]{62}$")
+
+
+def validate_condition_id(v: str) -> str:
+    """Accept a Keccak256 condition id or a 31-byte combo condition id, unchanged."""
+    if COMBO_CONDITION_ID_REGEX.match(v):
+        return v
+    return validate_keccak256(v)
+
+
 FlexibleDatetime = Annotated[datetime, BeforeValidator(parse_flexible_datetime)]
 EthAddress = Annotated[ChecksumAddress, AfterValidator(validate_eth_address)]
 Keccak256 = Annotated[str, AfterValidator(validate_keccak256)]
+ConditionId = Annotated[str, AfterValidator(validate_condition_id)]
 HexString = Annotated[str, BeforeValidator(hexbytes_to_str)]
 Keccak256OrPadded = Annotated[str, BeforeValidator(validate_keccak_or_padded)]
 EmptyString = Annotated[str, Field(pattern=r"^$", description="An empty string")]

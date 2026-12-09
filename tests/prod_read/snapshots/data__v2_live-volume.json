@@ -1,0 +1,11 @@
+{
+  "name": "data /v2/live-volume",
+  "shape": [
+    "$.conditions:array",
+    "$.conditions[].condition_id:str",
+    "$.conditions[].taker_volume:number",
+    "$.conditions[]:object",
+    "$.taker_volume_total:number",
+    "$:object"
+  ]
+}

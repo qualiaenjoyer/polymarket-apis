@@ -1,0 +1,15 @@
+{
+  "name": "data /v2/leaderboard",
+  "shape": [
+    "$:array",
+    "$[].pnl:number",
+    "$[].profile_image:str",
+    "$[].rank:number",
+    "$[].user_id:str",
+    "$[].user_name:str",
+    "$[].verified:bool",
+    "$[].volume:number",
+    "$[].x_username:str",
+    "$[]:object"
+  ]
+}

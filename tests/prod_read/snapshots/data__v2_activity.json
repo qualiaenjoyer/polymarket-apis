@@ -1,0 +1,29 @@
+{
+  "name": "data /v2/activity",
+  "shape": [
+    "$:array",
+    "$[].bio:str",
+    "$[].condition_id:str",
+    "$[].event_slug:str",
+    "$[].icon:str",
+    "$[].is_combo:bool",
+    "$[].name:str",
+    "$[].outcome:str",
+    "$[].outcome_index:number",
+    "$[].price:number",
+    "$[].profile_image:str",
+    "$[].profile_image_optimized:str",
+    "$[].proxy_wallet:str",
+    "$[].pseudonym:str",
+    "$[].side:str",
+    "$[].size:number",
+    "$[].slug:str",
+    "$[].timestamp:number",
+    "$[].title:str",
+    "$[].token_id:str",
+    "$[].transaction_hash:str",
+    "$[].type:str",
+    "$[].usdc_size:number",
+    "$[]:object"
+  ]
+}

@@ -1,8 +1,6 @@
-import io
-import zipfile
+from collections.abc import Sequence
 from datetime import datetime
-from pathlib import Path
-from typing import Literal, Optional, Union, cast
+from typing import Any, Literal, Optional, Union, cast
 from urllib.parse import urljoin
 
 import httpx
@@ -10,7 +8,6 @@ import httpx
 from ..clients.graphql_client import PolymarketGraphQLClient
 from ..types.common import EthAddress, TimeseriesPoint
 from ..types.data_types import (
-    AccountingSnapshotCSVs,
     Activity,
     ActivityType,
     BuilderLeaderboardUser,
@@ -20,12 +17,42 @@ from ..types.data_types import (
     HolderResponse,
     LeaderboardUser,
     MarketValue,
+    PaginatedList,
     Position,
+    PositionStatus,
     Trade,
     UserMetric,
     UserRank,
     ValueResponse,
 )
+
+# v1 position sort keys that have a direct Data API v2 equivalent
+_V2_POSITION_SORT_BY = {
+    "CURRENT": "CURRENT_VALUE",
+    "CASHPNL": "UNREALIZED_PNL",
+    "AVGPRICE": "AVG_PRICE",
+}
+
+
+def _join_ids(ids: Union[str, int, Sequence[str], Sequence[int]]) -> str:
+    """Data API v2 takes multiple ids as one comma-separated value."""
+    if isinstance(ids, str | int):
+        return str(ids)
+    return ",".join(str(i) for i in ids)
+
+
+def _reject_offset(offset: int) -> None:
+    if offset:
+        msg = (
+            "Data API v2 has no offset pagination; pass the previous page's "
+            "`next_cursor` as `cursor` instead."
+        )
+        raise ValueError(msg)
+
+
+def _next_cursor(body: dict[str, Any]) -> Optional[str]:
+    pagination = body.get("pagination") or {}
+    return cast("Optional[str]", pagination.get("next_cursor"))
 
 
 class PolymarketDataClient:
@@ -43,10 +70,18 @@ class PolymarketDataClient:
     def _build_url(self, endpoint: str) -> str:
         return urljoin(self.base_url, endpoint)
 
-    def get_ok(self) -> str:
-        response = self.client.get(self.base_url)
+    def _get_v2(
+        self, endpoint: str, params: Optional[dict[str, Any]] = None
+    ) -> dict[str, Any]:
+        """GET a Data API v2 route; the payload is under the "data" key of the result."""
+        response = self.client.get(self._build_url(endpoint), params=params)
         response.raise_for_status()
-        return cast("str", response.json()["data"])
+        return cast("dict[str, Any]", response.json())
+
+    def get_ok(self) -> str:
+        """Return "OK" if the Data API status route answers."""
+        self._get_v2("/v2/status")
+        return "OK"
 
     def get_all_positions_gql(
         self,
@@ -89,65 +124,84 @@ class PolymarketDataClient:
         mergeable: bool = False,
         title: Optional[str] = None,
         limit: int = 100,
-        offset: int = 0,
+        offset: int = 0,  # not supported by Data API v2, use cursor
         sort_by: Literal[
             "TOKENS",
             "CURRENT",
-            "INITIAL",
             "CASHPNL",
-            "PERCENTPNL",
-            "TITLE",
-            "RESOLVING",
             "PRICE",
             "AVGPRICE",
+            "CURRENT_VALUE",
+            "AVG_PRICE",
+            "UNREALIZED_PNL",
+            "REALIZED_PNL",
+            "TOTAL_PNL",
+            "TIMESTAMP",
         ] = "TOKENS",
         sort_direction: Literal["ASC", "DESC"] = "DESC",
-    ) -> list[Position]:
-        params: dict[str, str | list[str] | int | float] = {
+        status: Optional[PositionStatus] = None,  # overrides redeemable/mergeable
+        cursor: Optional[str] = None,
+    ) -> PaginatedList[Position]:
+        """
+        Get a page of a user's positions (open ones unless filtered by status).
+
+        `redeemable=True` / `mergeable=True` are shortcuts for
+        `status="REDEEMABLE"` / `status="MERGEABLE"`.
+        """
+        _reject_offset(offset)
+        if status is None:
+            if redeemable and mergeable:
+                msg = "Data API v2 filters by one status: pass redeemable or mergeable, not both."
+                raise ValueError(msg)
+            if redeemable:
+                status = "REDEEMABLE"
+            elif mergeable:
+                status = "MERGEABLE"
+
+        params: dict[str, Any] = {
             "user": user,
-            "sizeThreshold": size_threshold,
-            "limit": min(limit, 500),
-            "offset": offset,
+            "filter_type": "TOKENS",
+            "filter_amount": size_threshold,
+            "limit": min(limit, 1000),
+            "sort_by": _V2_POSITION_SORT_BY.get(sort_by, sort_by),
+            "sort_direction": sort_direction,
         }
-        if isinstance(condition_id, str):
-            params["market"] = condition_id
-        if isinstance(condition_id, list):
-            params["market"] = ",".join(condition_id)
-        if isinstance(event_id, str):
-            params["eventId"] = event_id
-        if isinstance(event_id, int):
-            params["eventId"] = str(event_id)
-        if isinstance(event_id, list):
-            params["eventId"] = [str(i) for i in event_id]
-        if redeemable is not None:
-            params["redeemable"] = redeemable
-        if mergeable is not None:
-            params["mergeable"] = mergeable
+        if condition_id is not None:
+            params["condition"] = _join_ids(condition_id)
+        if event_id is not None:
+            params["event_id"] = _join_ids(event_id)
+        if status:
+            params["status"] = status
         if title:
             params["title"] = title
-        if sort_by:
-            params["sortBy"] = sort_by
-        if sort_direction:
-            params["sortDirection"] = sort_direction
+        if cursor:
+            params["cursor"] = cursor
 
-        response = self.client.get(self._build_url("/positions"), params=params)
-        response.raise_for_status()
-        return [Position(**pos) for pos in response.json()]
+        body = self._get_v2("/v2/positions", params)
+        return PaginatedList(
+            (Position(**pos) for pos in body["data"]), _next_cursor(body)
+        )
 
     def get_all_positions(
         self,
         user: EthAddress,
     ) -> list[Position]:
-        params: dict[str, str | int] = {"user": user, "sizeThreshold": 0}
-
-        response = self.client.get(self._build_url("/positions"), params=params)
-        response.raise_for_status()
-        return [Position(**pos) for pos in response.json()]
+        """Get all of a user's open positions, following the cursor across pages."""
+        positions: list[Position] = []
+        cursor = None
+        while True:
+            page = self.get_positions(
+                user=user, size_threshold=0, limit=1000, cursor=cursor
+            )
+            positions.extend(page)
+            if page.next_cursor is None:
+                return positions
+            cursor = page.next_cursor
 
     def get_trades(
         self,
         limit: int = 100,
-        offset: int = 0,
+        offset: int = 0,  # not supported by Data API v2, use cursor
         taker_only: bool = True,
         filter_type: Optional[Literal["CASH", "TOKENS"]] = None,
         filter_amount: Optional[
@@ -157,64 +211,57 @@ class PolymarketDataClient:
         event_id: Optional[str | int | list[str] | list[int]] = None,
         user: Optional[str] = None,
         side: Optional[Literal["BUY", "SELL"]] = None,
-    ) -> list[Trade]:
-        params: dict[str, int | bool | float | str | list[str]] = {
-            "limit": min(limit, 500),
-            "offset": offset,
-            "takerOnly": taker_only,
+        cursor: Optional[str] = None,
+    ) -> PaginatedList[Trade]:
+        _reject_offset(offset)
+        params: dict[str, Any] = {
+            "limit": min(limit, 1000),
+            "taker_only": taker_only,
         }
         if filter_type:
-            params["filterType"] = filter_type
+            params["filter_type"] = filter_type
         if filter_amount:
-            params["filterAmount"] = filter_amount
-        if isinstance(condition_id, str):
-            params["market"] = condition_id
-        if isinstance(condition_id, list):
-            params["market"] = ",".join(condition_id)
-        if isinstance(event_id, str):
-            params["eventId"] = event_id
-        if isinstance(event_id, int):
-            params["eventId"] = str(event_id)
-        if isinstance(event_id, list):
-            params["eventId"] = [str(i) for i in event_id]
+            params["filter_amount"] = filter_amount
+        if condition_id is not None:
+            params["condition"] = _join_ids(condition_id)
+        if event_id is not None:
+            params["event_id"] = _join_ids(event_id)
         if user:
             params["user"] = user
         if side:
             params["side"] = side
+        if cursor:
+            params["cursor"] = cursor
 
-        response = self.client.get(self._build_url("/trades"), params=params)
-        response.raise_for_status()
-        return [Trade(**trade) for trade in response.json()]
+        body = self._get_v2("/v2/trades", params)
+        return PaginatedList(
+            (Trade(**trade) for trade in body["data"]), _next_cursor(body)
+        )
 
     def get_activity(
         self,
         user: EthAddress,
         limit: int = 100,
-        offset: int = 0,
+        offset: int = 0,  # not supported by Data API v2, use cursor
         condition_id: Optional[Union[str, list[str]]] = None,
         event_id: Optional[Union[str, int, list[str], list[int]]] = None,
         type: Optional[Union[ActivityType, list[ActivityType]]] = None,
         start: Optional[datetime] = None,
         end: Optional[datetime] = None,
         side: Optional[Literal["BUY", "SELL"]] = None,
-        sort_by: Literal["TIMESTAMP", "TOKENS", "CASH"] = "TIMESTAMP",
+        sort_by: Literal["TIMESTAMP"] = "TIMESTAMP",
         sort_direction: Literal["ASC", "DESC"] = "DESC",
-    ) -> list[Activity]:
-        params: dict[str, str | list[str] | int] = {
+        cursor: Optional[str] = None,
+    ) -> PaginatedList[Activity]:
+        _reject_offset(offset)
+        params: dict[str, Any] = {
             "user": user,
-            "limit": min(limit, 500),
-            "offset": offset,
+            "limit": min(limit, 1000),
         }
-        if isinstance(condition_id, str):
-            params["market"] = condition_id
-        if isinstance(condition_id, list):
-            params["market"] = ",".join(condition_id)
-        if isinstance(event_id, str):
-            params["eventId"] = event_id
-        if isinstance(event_id, int):
-            params["eventId"] = str(event_id)
-        if isinstance(event_id, list):
-            params["eventId"] = [str(i) for i in event_id]
+        if condition_id is not None:
+            params["condition"] = _join_ids(condition_id)
+        if event_id is not None:
+            params["event_id"] = _join_ids(event_id)
         if isinstance(type, str):
             params["type"] = type
         if isinstance(type, list):
@@ -225,30 +272,37 @@ class PolymarketDataClient:
             params["end"] = int(end.timestamp())
         if side:
             params["side"] = side
-        if sort_by:
-            params["sortBy"] = sort_by
+        params["sort_by"] = sort_by
         if sort_direction:
-            params["sortDirection"] = sort_direction
+            params["sort_direction"] = sort_direction
+        if cursor:
+            params["cursor"] = cursor
 
-        response = self.client.get(self._build_url("/activity"), params=params)
-        response.raise_for_status()
-        return [Activity(**activity) for activity in response.json()]
+        body = self._get_v2("/v2/activity", params)
+        return PaginatedList(
+            (Activity(**activity) for activity in body["data"]), _next_cursor(body)
+        )
 
     def get_holders(
         self,
         condition_id: str,
         limit: int = 500,
         min_balance: int = 1,
-    ) -> list[HolderResponse]:
+        cursor: Optional[str] = None,
+    ) -> PaginatedList[HolderResponse]:
         """Takes in a condition_id and returns top holders for each corresponding token_id."""
-        params: dict[str, int | str] = {
-            "market": condition_id,
+        params: dict[str, Any] = {
+            "condition": condition_id,
             "limit": limit,
             "min_balance": min_balance,
         }
-        response = self.client.get(self._build_url("/holders"), params=params)
-        response.raise_for_status()
-        return [HolderResponse(**holder_data) for holder_data in response.json()]
+        if cursor:
+            params["cursor"] = cursor
+        body = self._get_v2("/v2/holders", params)
+        return PaginatedList(
+            (HolderResponse(**holder_data) for holder_data in body["data"]),
+            _next_cursor(body),
+        )
 
     def get_value(
         self,
@@ -264,30 +318,34 @@ class PolymarketDataClient:
             - list[str] --> sum of the values of positions.
         """
         params: dict[str, str] = {"user": user}
-        if isinstance(condition_ids, str):
-            params["market"] = condition_ids
-        if isinstance(condition_ids, list):
-            params["market"] = ",".join(condition_ids)
+        if condition_ids is not None:
+            params["condition"] = _join_ids(condition_ids)
 
-        response = self.client.get(self._build_url("/value"), params=params)
-        response.raise_for_status()
-        return ValueResponse(**response.json()[0])
+        body = self._get_v2("/v2/value", params)
+        return ValueResponse(**body["data"])
 
     def get_closed_positions(
         self,
         user: EthAddress,
         condition_ids: Optional[Union[str, list[str]]] = None,
-    ) -> list[ClosedPosition]:
-        """Get all closed positions."""
-        params: dict[str, str] = {"user": user}
-        if isinstance(condition_ids, str):
-            params["market"] = condition_ids
-        if isinstance(condition_ids, list):
-            params["market"] = ",".join(condition_ids)
+        limit: int = 100,
+        cursor: Optional[str] = None,
+    ) -> PaginatedList[ClosedPosition]:
+        """Get a page of closed positions."""
+        params: dict[str, Any] = {
+            "user": user,
+            "status": "CLOSED",
+            "limit": min(limit, 1000),
+        }
+        if condition_ids is not None:
+            params["condition"] = _join_ids(condition_ids)
+        if cursor:
+            params["cursor"] = cursor
 
-        response = self.client.get(self._build_url("/closed-positions"), params=params)
-        response.raise_for_status()
-        return [ClosedPosition(**pos) for pos in response.json()]
+        body = self._get_v2("/v2/positions", params)
+        return PaginatedList(
+            (ClosedPosition(**pos) for pos in body["data"]), _next_cursor(body)
+        )
 
     def get_total_markets_traded(
         self,
@@ -296,9 +354,9 @@ class PolymarketDataClient:
         """Get the total number of markets a user has traded in."""
         params = {"user": user}
 
-        response = self.client.get(self._build_url("/traded"), params=params)
-        response.raise_for_status()
-        return cast("int", response.json()["traded"])
+        body = self._get_v2("/v2/user-stats", params)
+        stats = body["data"]  # null for an unknown user
+        return 0 if stats is None else cast("int", stats["trades"])
 
     def get_open_interest(
         self,
@@ -307,52 +365,21 @@ class PolymarketDataClient:
         """Get open interest."""
         params = {}
 
-        if isinstance(condition_ids, str):
-            params["market"] = condition_ids
-        if isinstance(condition_ids, list):
-            params["market"] = ",".join(condition_ids)
+        if condition_ids is not None:
+            params["condition"] = _join_ids(condition_ids)
 
-        response = self.client.get(self._build_url("/oi"), params=params)
-        response.raise_for_status()
-        return [MarketValue(**oi) for oi in response.json()]
+        body = self._get_v2("/v2/oi", params)
+        return [MarketValue(**oi) for oi in body["data"]]
 
     def get_live_volume(
         self,
         event_id: str | int,
     ) -> EventLiveVolume:
         """Get live volume for a given event."""
-        params = {"id": str(event_id)}
+        params = {"event_id": str(event_id)}
 
-        response = self.client.get(self._build_url("/live-volume"), params=params)
-        response.raise_for_status()
-        return EventLiveVolume(**response.json()[0])
-
-    def get_accounting_snapshot_zip(
-        self, user: EthAddress, save_to: Optional[str | Path] = None
-    ) -> bytes:
-        """Download the accounting snapshot ZIP (CSV bundle) as bytes."""
-        params = {"user": user}
-
-        response = self.client.get(
-            self._build_url("/v1/accounting/snapshot"), params=params
-        )
-        response.raise_for_status()
-        data = response.content
-
-        if save_to is not None:
-            Path(save_to).write_bytes(data)
-
-        return data
-
-    def get_accounting_snapshot_csvs(self, user: EthAddress) -> AccountingSnapshotCSVs:
-        """Get the accounting snapshot as a list of dicts (one per row)."""
-        raw = self.get_accounting_snapshot_zip(user)
-        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
-            positions_csv = zf.read("positions.csv").decode()
-            equity_csv = zf.read("equity.csv").decode()
-        return AccountingSnapshotCSVs(
-            positions_csv=positions_csv, equity_csv=equity_csv
-        )
+        body = self._get_v2("/v2/live-volume", params)
+        return EventLiveVolume(**body["data"])
 
     def get_leaderboard_rankings(
         self,
@@ -372,47 +399,69 @@ class PolymarketDataClient:
         ] = "OVERALL",
         time_period: Literal["DAY", "WEEK", "MONTH", "ALL"] = "DAY",
         order_by: Literal["PNL", "VOL"] = "PNL",
-        limit: int = 25,  # 1 <= x <= 50
-        offset: int = 0,  # 0 <= x <= 1000
-    ) -> list[LeaderboardUser]:
-        """Get the leaderboard rankings with optional filters and pagination."""
+        limit: int = 25,  # 1 <= x <= 1000
+        offset: int = 0,  # not supported by Data API v2, use cursor
+        cursor: Optional[str] = None,
+    ) -> PaginatedList[LeaderboardUser]:
+        """
+        Get the leaderboard rankings with optional filters and pagination.
+
+        With `address`, returns that user's entry (ranked by `order_by`), or an
+        empty list if the user is unranked.
+        """
+        _reject_offset(offset)
+        if username:
+            msg = "Data API v2 leaderboard cannot filter by username; pass `address` instead."
+            raise ValueError(msg)
         params: dict[str, str | int] = {
-            "category": category,
-            "timePeriod": time_period,
-            "orderBy": order_by,
-            "limit": limit,
-            "offset": offset,
+            "category": category.lower(),
+            "time_period": time_period.lower(),
         }
         if address:
             params["user"] = address
-        if username:
-            params["username"] = username
+            body = self._get_v2("/v2/leaderboard", params)
+            standing = body["data"]
+            rank = None
+            if standing is not None:
+                rank = standing["rank_pnl" if order_by == "PNL" else "rank_volume"]
+            if rank is None:
+                return PaginatedList()
+            return PaginatedList([LeaderboardUser(**{**standing, "rank": rank})])
 
-        response = self.client.get(self._build_url("/v1/leaderboard"), params=params)
-        response.raise_for_status()
-        return [LeaderboardUser(**user) for user in response.json()]
+        params["sort_by"] = "VOLUME" if order_by == "VOL" else "PNL"
+        params["limit"] = limit
+        if cursor:
+            params["cursor"] = cursor
+        body = self._get_v2("/v2/leaderboard", params)
+        return PaginatedList(
+            (LeaderboardUser(**user) for user in body["data"]), _next_cursor(body)
+        )
 
     def get_builder_leaderboard_aggregated(
-        self, time_period: Literal["DAY", "WEEK", "MONTH", "ALL"] = "DAY"
-    ) -> list[BuilderLeaderboardUser]:
+        self,
+        time_period: Literal["DAY", "WEEK", "MONTH", "ALL"] = "DAY",
+        limit: Optional[int] = None,
+        cursor: Optional[str] = None,
+    ) -> PaginatedList[BuilderLeaderboardUser]:
         """Get the aggregated builder volume leaderboard rankings for a given time period."""
-        params = {"timePeriod": time_period}
-        response = self.client.get(
-            self._build_url("/v1/builders/leaderboard"), params=params
+        params: dict[str, str | int] = {"time_period": time_period.lower()}
+        if limit is not None:
+            params["limit"] = limit
+        if cursor:
+            params["cursor"] = cursor
+        body = self._get_v2("/v2/builders/leaderboard", params)
+        return PaginatedList(
+            (BuilderLeaderboardUser(**user) for user in body["data"]),
+            _next_cursor(body),
         )
-        response.raise_for_status()
-        return [BuilderLeaderboardUser(**user) for user in response.json()]
 
     def get_builder_leaderboard_timeseries(
         self, granularity: Literal["DAY", "WEEK", "MONTH", "ALL"] = "DAY"
     ) -> list[BuilderLeaderboardUser]:
         """Get the builder volume leaderboard timeseries with a given granularity."""
-        params = {"timePeriod": granularity}
-        response = self.client.get(
-            self._build_url("/v1/builders/volume"), params=params
-        )
-        response.raise_for_status()
-        return cast("list[BuilderLeaderboardUser]", response.json())
+        params = {"interval": granularity.lower()}
+        body = self._get_v2("/v2/builders/volume", params)
+        return [BuilderLeaderboardUser(**user) for user in body["data"]]
 
     # website endpoints
 
