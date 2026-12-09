@@ -1,0 +1,21 @@
+{
+  "name": "data /v2/holders",
+  "shape": [
+    "$:array",
+    "$[].holders:array",
+    "$[].holders[].amount:number",
+    "$[].holders[].bio:str",
+    "$[].holders[].display_username_public:bool",
+    "$[].holders[].name:str",
+    "$[].holders[].outcome_index:number",
+    "$[].holders[].profile_image:str",
+    "$[].holders[].profile_image_optimized:str",
+    "$[].holders[].proxy_wallet:str",
+    "$[].holders[].pseudonym:str",
+    "$[].holders[].token_id:str",
+    "$[].holders[].verified:bool",
+    "$[].holders[]:object",
+    "$[].token_id:str",
+    "$[]:object"
+  ]
+}

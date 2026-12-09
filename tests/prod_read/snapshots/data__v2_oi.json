@@ -1,8 +1,8 @@
 {
-  "name": "data /oi",
+  "name": "data /v2/oi",
   "shape": [
     "$:array",
-    "$[].market:str",
+    "$[].condition_id:str",
     "$[].value:number",
     "$[]:object"
   ]

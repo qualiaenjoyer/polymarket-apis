@@ -45,6 +45,23 @@ def http_client() -> Iterator[httpx.Client]:
         yield client
 
 
+def fetch_data_api_v2(
+    name: str,
+    client: httpx.Client,
+    url: str,
+    *,
+    params: dict[str, Any] | None = None,
+    paginated: bool = False,
+) -> Any:
+    """Fetch a Data API v2 route and return the payload inside its `data` envelope."""
+    body = fetch_json(name, client, url, params=params)
+    if not isinstance(body, dict) or "data" not in body:
+        fail_contract("schema mismatch", f"{name} response has no `data` envelope.")
+    if paginated and not isinstance(body.get("pagination"), dict):
+        fail_contract("schema mismatch", f"{name} response has no `pagination`.")
+    return body["data"]
+
+
 @pytest.fixture(scope="module")
 def gamma_markets_payload(http_client: httpx.Client) -> list[dict[str, Any]]:
     payload = fetch_json(
@@ -271,27 +288,27 @@ def gamma_related_tag_payload(
 
 @pytest.fixture(scope="module")
 def leaderboard_payload(http_client: httpx.Client) -> list[dict[str, Any]]:
-    payload = fetch_json(
-        "data /v1/leaderboard",
+    payload = fetch_data_api_v2(
+        "data /v2/leaderboard",
         http_client,
-        "https://data-api.polymarket.com/v1/leaderboard",
+        "https://data-api.polymarket.com/v2/leaderboard",
         params={
-            "category": "OVERALL",
-            "timePeriod": "DAY",
-            "orderBy": "VOL",
+            "category": "overall",
+            "time_period": "day",
+            "sort_by": "VOLUME",
             "limit": 5,
-            "offset": 0,
         },
+        paginated=True,
     )
     if not isinstance(payload, list):
         fail_contract(
             "schema mismatch",
-            "data /v1/leaderboard returned a non-list payload.",
+            "data /v2/leaderboard returned a non-list payload.",
         )
     if not payload:
         fail_contract(
             "endpoint unavailable",
-            "data /v1/leaderboard returned an empty list.",
+            "data /v2/leaderboard returned an empty list.",
         )
     return payload
 
@@ -301,7 +318,7 @@ def leaderboard_user(leaderboard_payload: list[dict[str, Any]]) -> LeaderboardUs
     users = cast(
         "list[LeaderboardUser]",
         assert_api_contract(
-            "data /v1/leaderboard",
+            "data /v2/leaderboard",
             list[LeaderboardUser],
             leaderboard_payload,
         ),
@@ -330,7 +347,7 @@ def leaderboard_user(leaderboard_payload: list[dict[str, Any]]) -> LeaderboardUs
         "endpoint unavailable",
         (
             "lb-api /profit returned no rows for any sampled leaderboard user.\n"
-            "Tried the top 5 leaderboard candidates from data /v1/leaderboard."
+            "Tried the top 5 leaderboard candidates from data /v2/leaderboard."
         ),
     )
 
@@ -482,20 +499,23 @@ def test_data_positions_schema(
     http_client: httpx.Client,
     leaderboard_user: LeaderboardUser,
 ) -> None:
-    payload = fetch_json(
-        "data /positions",
+    payload = fetch_data_api_v2(
+        "data /v2/positions",
         http_client,
-        "https://data-api.polymarket.com/positions",
+        "https://data-api.polymarket.com/v2/positions",
         params={
             "user": leaderboard_user.proxy_wallet,
-            "sizeThreshold": 0,
+            "filter_type": "TOKENS",
+            "filter_amount": 0,
             "limit": 5,
-            "offset": 0,
         },
+        paginated=True,
     )
-    positions = assert_api_contract("data /positions", list[Position], payload)
+    positions = assert_api_contract("data /v2/positions", list[Position], payload)
     if not isinstance(positions, list):
-        fail_contract("schema mismatch", "data /positions did not validate as a list.")
+        fail_contract(
+            "schema mismatch", "data /v2/positions did not validate as a list."
+        )
 
 
 @pytest.mark.prod_read
@@ -503,15 +523,18 @@ def test_data_activity_schema(
     http_client: httpx.Client,
     leaderboard_user: LeaderboardUser,
 ) -> None:
-    payload = fetch_json(
-        "data /activity",
+    payload = fetch_data_api_v2(
+        "data /v2/activity",
         http_client,
-        "https://data-api.polymarket.com/activity",
-        params={"user": leaderboard_user.proxy_wallet, "limit": 5, "offset": 0},
+        "https://data-api.polymarket.com/v2/activity",
+        params={"user": leaderboard_user.proxy_wallet, "limit": 5},
+        paginated=True,
     )
-    activity = assert_api_contract("data /activity", list[Activity], payload)
+    activity = assert_api_contract("data /v2/activity", list[Activity], payload)
     if not isinstance(activity, list):
-        fail_contract("schema mismatch", "data /activity did not validate as a list.")
+        fail_contract(
+            "schema mismatch", "data /v2/activity did not validate as a list."
+        )
 
 
 @pytest.mark.prod_read
@@ -521,15 +544,16 @@ def test_data_trades_schema(
 ) -> None:
     if not gamma_market.condition_id:
         fail_contract("schema mismatch", "Gamma market is missing condition_id.")
-    payload = fetch_json(
-        "data /trades",
+    payload = fetch_data_api_v2(
+        "data /v2/trades",
         http_client,
-        "https://data-api.polymarket.com/trades",
-        params={"market": gamma_market.condition_id, "limit": 5, "offset": 0},
+        "https://data-api.polymarket.com/v2/trades",
+        params={"condition": gamma_market.condition_id, "limit": 5},
+        paginated=True,
     )
-    trades = assert_api_contract("data /trades", list[Trade], payload)
+    trades = assert_api_contract("data /v2/trades", list[Trade], payload)
     if not isinstance(trades, list):
-        fail_contract("schema mismatch", "data /trades did not validate as a list.")
+        fail_contract("schema mismatch", "data /v2/trades did not validate as a list.")
 
 
 @pytest.mark.prod_read
@@ -539,15 +563,16 @@ def test_data_holders_schema(
 ) -> None:
     if not gamma_market.condition_id:
         fail_contract("schema mismatch", "Gamma market is missing condition_id.")
-    payload = fetch_json(
-        "data /holders",
+    payload = fetch_data_api_v2(
+        "data /v2/holders",
         http_client,
-        "https://data-api.polymarket.com/holders",
-        params={"market": gamma_market.condition_id, "limit": 5, "min_balance": 1},
+        "https://data-api.polymarket.com/v2/holders",
+        params={"condition": gamma_market.condition_id, "limit": 5, "min_balance": 1},
+        paginated=True,
     )
-    holders = assert_api_contract("data /holders", list[HolderResponse], payload)
+    holders = assert_api_contract("data /v2/holders", list[HolderResponse], payload)
     if not isinstance(holders, list):
-        fail_contract("schema mismatch", "data /holders did not validate as a list.")
+        fail_contract("schema mismatch", "data /v2/holders did not validate as a list.")
 
 
 @pytest.mark.prod_read
@@ -555,15 +580,13 @@ def test_data_value_schema(
     http_client: httpx.Client,
     leaderboard_user: LeaderboardUser,
 ) -> None:
-    payload = fetch_json(
-        "data /value",
+    payload = fetch_data_api_v2(
+        "data /v2/value",
         http_client,
-        "https://data-api.polymarket.com/value",
+        "https://data-api.polymarket.com/v2/value",
         params={"user": leaderboard_user.proxy_wallet},
     )
-    values = assert_api_contract("data /value", list[ValueResponse], payload)
-    if not values:
-        fail_contract("endpoint unavailable", "data /value returned no rows.")
+    assert_api_contract("data /v2/value", ValueResponse, payload)
 
 
 @pytest.mark.prod_read
@@ -571,19 +594,20 @@ def test_data_closed_positions_schema(
     http_client: httpx.Client,
     leaderboard_user: LeaderboardUser,
 ) -> None:
-    payload = fetch_json(
-        "data /closed-positions",
+    payload = fetch_data_api_v2(
+        "data /v2/positions closed",
         http_client,
-        "https://data-api.polymarket.com/closed-positions",
-        params={"user": leaderboard_user.proxy_wallet},
+        "https://data-api.polymarket.com/v2/positions",
+        params={"user": leaderboard_user.proxy_wallet, "status": "CLOSED", "limit": 5},
+        paginated=True,
     )
     positions = assert_api_contract(
-        "data /closed-positions", list[ClosedPosition], payload
+        "data /v2/positions closed", list[ClosedPosition], payload
     )
     if not isinstance(positions, list):
         fail_contract(
             "schema mismatch",
-            "data /closed-positions did not validate as a list.",
+            "data /v2/positions closed did not validate as a list.",
         )
 
 
@@ -592,20 +616,25 @@ def test_data_traded_schema(
     http_client: httpx.Client,
     leaderboard_user: LeaderboardUser,
 ) -> None:
-    payload = fetch_json(
-        "data /traded",
+    payload = fetch_data_api_v2(
+        "data /v2/user-stats",
         http_client,
-        "https://data-api.polymarket.com/traded",
+        "https://data-api.polymarket.com/v2/user-stats",
         params={"user": leaderboard_user.proxy_wallet},
     )
     if not isinstance(payload, dict):
-        fail_contract("schema mismatch", "data /traded returned a non-object payload.")
-    if "traded" not in payload:
         fail_contract(
-            "schema mismatch", "data /traded payload is missing the `traded` field."
+            "schema mismatch", "data /v2/user-stats returned a non-object payload."
         )
-    if not isinstance(payload["traded"], int):
-        fail_contract("schema mismatch", "data /traded `traded` field is not an int.")
+    if "trades" not in payload:
+        fail_contract(
+            "schema mismatch",
+            "data /v2/user-stats payload is missing the `trades` field.",
+        )
+    if not isinstance(payload["trades"], int):
+        fail_contract(
+            "schema mismatch", "data /v2/user-stats `trades` field is not an int."
+        )
 
 
 @pytest.mark.prod_read
@@ -615,15 +644,15 @@ def test_data_open_interest_schema(
 ) -> None:
     if not gamma_market.condition_id:
         fail_contract("schema mismatch", "Gamma market is missing condition_id.")
-    payload = fetch_json(
-        "data /oi",
+    payload = fetch_data_api_v2(
+        "data /v2/oi",
         http_client,
-        "https://data-api.polymarket.com/oi",
-        params={"market": gamma_market.condition_id},
+        "https://data-api.polymarket.com/v2/oi",
+        params={"condition": gamma_market.condition_id},
     )
-    open_interest = assert_api_contract("data /oi", list[MarketValue], payload)
+    open_interest = assert_api_contract("data /v2/oi", list[MarketValue], payload)
     if not isinstance(open_interest, list):
-        fail_contract("schema mismatch", "data /oi did not validate as a list.")
+        fail_contract("schema mismatch", "data /v2/oi did not validate as a list.")
 
 
 @pytest.mark.prod_read
@@ -633,19 +662,13 @@ def test_data_live_volume_schema(
 ) -> None:
     if gamma_event.id is None:
         fail_contract("schema mismatch", "Gamma event is missing id.")
-    payload = fetch_json(
-        "data /live-volume",
+    payload = fetch_data_api_v2(
+        "data /v2/live-volume",
         http_client,
-        "https://data-api.polymarket.com/live-volume",
-        params={"id": gamma_event.id},
+        "https://data-api.polymarket.com/v2/live-volume",
+        params={"event_id": gamma_event.id},
     )
-    live_volume = assert_api_contract(
-        "data /live-volume", list[EventLiveVolume], payload
-    )
-    if not isinstance(live_volume, list):
-        fail_contract(
-            "schema mismatch", "data /live-volume did not validate as a list."
-        )
+    assert_api_contract("data /v2/live-volume", EventLiveVolume, payload)
 
 
 @pytest.mark.prod_read

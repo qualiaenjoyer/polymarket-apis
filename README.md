@@ -143,10 +143,12 @@ Market and event related operations.
   - get public profile by user address
 
 ### PolymarketDataClient
-Portfolio related operations.
+Portfolio related operations, served by the Polymarket Data API v2.
 
+- **Pagination**
+  - paginated methods return a list with a `next_cursor` attribute (`None` on the last page); pass it back as `cursor=` with the same filters to get the next page
 - **Positions**
-  - get positions with pagination by user address, filtered by `condition_id`, position size, redeemability, mergeability, and title
+  - get positions with pagination by user address, filtered by `condition_id`, position size, status (open, redeemable, mergeable, closed), and title
 - **Trades**
   - get trades with pagination, filtered by `condition_id`, user address, side, taker-only status, cash amount, and token amount
 - **Activity**

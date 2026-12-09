@@ -1,0 +1,8 @@
+{
+  "name": "data /v2/value",
+  "shape": [
+    "$.proxy_wallet:str",
+    "$.value:number",
+    "$:object"
+  ]
+}
