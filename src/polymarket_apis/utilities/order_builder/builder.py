@@ -42,6 +42,26 @@ ROUNDING_CONFIG: dict[TickSize, RoundConfig] = {
     "0.0001": RoundConfig(price=4, size=2, amount=6),
 }
 
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+_BYTES32_PREFIXED_LEN = 66
+
+
+def normalize_builder_code(raw: str | None) -> str | None:
+    """Validate and normalize an optional 0x-prefixed 32-byte hex builder code."""
+    if raw is None:
+        return None
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    if (
+        not cleaned.startswith(("0x", "0X"))
+        or len(cleaned) != _BYTES32_PREFIXED_LEN
+        or any(ch not in _HEX_DIGITS for ch in cleaned[2:])
+    ):
+        msg = "builder_code must be a 0x-prefixed 32-byte hex string (66 chars)"
+        raise ValueError(msg)
+    return f"0x{cleaned[2:].lower()}"
+
 
 class OrderBuilder:
     def __init__(
@@ -49,6 +69,7 @@ class OrderBuilder:
         signer: Signer,
         sig_type: int | None = None,
         funder: ChecksumAddress | None = None,
+        builder_code: str | None = None,
     ):
         self.signer = signer
 
@@ -63,6 +84,13 @@ class OrderBuilder:
         # Used for Polymarket proxy wallets and other smart contract wallets
         # Defaults to the address of the signer
         self.funder = funder if funder is not None else self.signer.address()
+        self.builder_code = normalize_builder_code(builder_code) or BYTES32_ZERO
+
+    def _resolve_builder_code(self, order_builder_code: str | None) -> str:
+        normalized = normalize_builder_code(order_builder_code)
+        if normalized is not None and normalized != BYTES32_ZERO:
+            return normalized
+        return self.builder_code
 
     def _v2_order_signer(self) -> ChecksumAddress:
         if self.sig_type == POLY_1271:
@@ -167,7 +195,7 @@ class OrderBuilder:
             signer=self._v2_order_signer(),
             timestamp=str(time.time_ns() // 1_000_000),
             metadata=order_args.metadata,
-            builder=order_args.builder_code,
+            builder=self._resolve_builder_code(order_args.builder_code),
             expiration=str(order_args.expiration),
             signature_type=self.sig_type,
         )
@@ -207,7 +235,7 @@ class OrderBuilder:
             signer=self._v2_order_signer(),
             timestamp=str(time.time_ns() // 1_000_000),
             metadata=order_args.metadata or BYTES32_ZERO,
-            builder=order_args.builder_code or BYTES32_ZERO,
+            builder=self._resolve_builder_code(order_args.builder_code),
             expiration="0",
             signature_type=self.sig_type,
         )

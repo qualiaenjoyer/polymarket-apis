@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 import random
 import time
 from datetime import UTC, datetime, timedelta
@@ -52,7 +53,7 @@ from ..utilities._internal_log import (
     log_extra,
     reset_trace_id,
 )
-from ..utilities.constants import END_CURSOR, POLYGON
+from ..utilities.constants import BYTES32_ZERO, END_CURSOR, POLYGON
 from ..utilities.endpoints import (
     ARE_ORDERS_SCORING,
     CANCEL,
@@ -101,7 +102,7 @@ from ..utilities.exceptions import (
     OrderPlacementError,
 )
 from ..utilities.headers import create_level_1_headers, create_level_2_headers
-from ..utilities.order_builder.builder import OrderBuilder
+from ..utilities.order_builder.builder import OrderBuilder, normalize_builder_code
 from ..utilities.order_builder.helpers import (
     adjust_market_buy_amount,
     is_tick_size_smaller,
@@ -681,6 +682,7 @@ class PolymarketClobClient(PolymarketReadOnlyClobClient):
         signature_type: Literal[0, 1, 2, 3] | None = None,
         proxy: Optional[str] = None,
         *,
+        builder_code: str | None = None,
         logger: Optional[logging.Logger] = None,
     ) -> None:
         super().__init__(proxy=proxy, logger=logger)
@@ -689,10 +691,22 @@ class PolymarketClobClient(PolymarketReadOnlyClobClient):
         if signature_type is None:
             signature_type = self.detect_wallet_signature_type(address)
         self.signature_type = signature_type
+        resolved_builder = (
+            os.environ.get("POLYMARKET_BUILDER_CODE") or os.environ.get("POLY_BUILDER_CODE")
+            if builder_code is None
+            else builder_code
+        )
+        normalized_builder = normalize_builder_code(resolved_builder)
+        self.builder_code = (
+            normalized_builder
+            if normalized_builder is not None and normalized_builder != BYTES32_ZERO
+            else None
+        )
         self.builder = OrderBuilder(
             signer=self.signer,
             sig_type=signature_type,
             funder=address,
+            builder_code=self.builder_code,
         )
         self.creds = creds if creds else self.create_or_derive_api_creds()
 
